@@ -59,6 +59,24 @@ export interface TuiAppOptions {
   watch?: boolean;
 }
 
+function resolveGitDirSync(repoRoot: string): string {
+  const dotGit = path.join(repoRoot, ".git");
+  try {
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) return dotGit;
+    if (stat.isFile()) {
+      const content = fs.readFileSync(dotGit, "utf8");
+      const match = content.match(/^gitdir:\s*(.+)$/m);
+      if (match?.[1]) {
+        return path.resolve(repoRoot, match[1].trim());
+      }
+    }
+  } catch {
+    // Fallback to default .git path
+  }
+  return dotGit;
+}
+
 const CYCLE_MODES: DiffMode[] = ["working", "staged", "unstaged", "branch"];
 
 export class RexCritApp {
@@ -262,9 +280,10 @@ export class RexCritApp {
       }
     };
 
+    const gitDir = resolveGitDirSync(root);
     watchPath(root, true);
-    watchPath(path.join(root, ".git", "index"), false);
-    watchPath(path.join(root, ".git", "HEAD"), false);
+    watchPath(path.join(gitDir, "index"), false);
+    watchPath(path.join(gitDir, "HEAD"), false);
   }
 
   private stopWatchers(): void {
