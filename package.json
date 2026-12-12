@@ -1,0 +1,42 @@
+{
+  "name": "rex-crit",
+  "version": "0.1.0",
+  "description": "GitHub PR-like interactive TUI diff viewer and inline AI agent code review tool for Rex",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "rex-crit": "./bin/rex-crit"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "lua",
+    "skills",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "rex",
+    "git",
+    "diff",
+    "code-review",
+    "tui",
+    "crit",
+    "ai-agent"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}
