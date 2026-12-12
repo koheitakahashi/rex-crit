@@ -279,17 +279,45 @@ function M.setup(user_opts)
       local choice = rex.ui.pick({
         title = "rex-crit — Select Diff Source",
         items = {
-          { id = "working", label = "Working changes (staged + unstaged + untracked)" },
-          { id = "staged", label = "Staged changes (git diff --cached)" },
-          { id = "unstaged", label = "Unstaged changes (git diff + untracked)" },
-          { id = "branch", label = "Branch vs Base (merge-base..HEAD)" },
-          { id = "pr", label = "GitHub Pull Request (--pr)" },
+          {
+            id = "working",
+            title = "Working changes",
+            subtitle = "Staged, unstaged, and untracked files",
+            icon = "doc.text",
+          },
+          {
+            id = "staged",
+            title = "Staged changes",
+            subtitle = "git diff --cached",
+            icon = "checkmark.circle",
+          },
+          {
+            id = "unstaged",
+            title = "Unstaged changes",
+            subtitle = "git diff + untracked files",
+            icon = "pencil",
+          },
+          {
+            id = "branch",
+            title = "Branch vs Base",
+            subtitle = "merge-base..HEAD",
+            icon = "arrow.triangle.branch",
+          },
+          {
+            id = "pr",
+            title = "GitHub Pull Request",
+            subtitle = "Load PR diff via gh CLI (--pr)",
+            icon = "arrow.triangle.pull",
+          },
         },
       })
-      if not choice then
+      if choice == nil then
         return
       end
-      local id = type(choice) == "table" and choice.id or choice
+      local id = type(choice) == "string" and choice or (type(choice) == "table" and choice.id) or nil
+      if not id or id == "" then
+        return
+      end
       if id == "working" then
         toggle_or_open(opts, ctx, nil, nil, true)
       elseif id == "staged" then

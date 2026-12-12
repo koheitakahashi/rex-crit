@@ -107,14 +107,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     version: false,
   };
 
-  let idx = 0;
-  if (argv[0] && SUBCOMMANDS.has(argv[0])) {
-    args.subcommand = argv[0] as ParsedArgs["subcommand"];
-    idx = 1;
-  }
-
   let endOfFlags = false;
-  for (; idx < argv.length; idx++) {
+  for (let idx = 0; idx < argv.length; idx++) {
     const tok = argv[idx]!;
     if (endOfFlags) {
       args.positionals.push(tok);
@@ -202,6 +196,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       args.replyTo = tok.slice("--reply-to=".length);
     } else if (tok === "--author") {
       args.author = argv[++idx];
+    } else if (tok.startsWith("--author=")) {
+      args.author = tok.slice("--author=".length);
     } else if (tok === "--width") {
       args.width = Number(argv[++idx]);
     } else if (tok.startsWith("--width=")) {
@@ -220,6 +216,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       args.printOnly = true;
     } else if (tok.startsWith("-")) {
       throw new Error(`Unknown option: ${tok}`);
+    } else if (args.subcommand === "tui" && args.positionals.length === 0 && SUBCOMMANDS.has(tok)) {
+      args.subcommand = tok as ParsedArgs["subcommand"];
     } else {
       args.positionals.push(tok);
     }

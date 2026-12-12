@@ -57,6 +57,14 @@ describe("lua/rex_crit.lua Rex configuration check", () => {
         "crit_pr",
         "crit_staged",
       ]);
+
+      // Verify rex.ui.pick items follow Rex 1.0.1 schema (title / subtitle / icon, not label)
+      const luaSrc = await fsp.readFile(path.join(LUA_DIR, "rex_crit.lua"), "utf8");
+      const pickBlock = luaSrc.slice(luaSrc.indexOf("rex.ui.pick("), luaSrc.indexOf("if choice == nil"));
+      expect(pickBlock).toContain('title = "Working changes"');
+      expect(pickBlock).toContain('subtitle = "git diff --cached"');
+      expect(pickBlock).toContain('icon = "arrow.triangle.branch"');
+      expect(pickBlock).not.toContain("label =");
     } finally {
       await fsp.rm(tmpFile, { force: true });
     }
