@@ -1,12 +1,33 @@
 # rex-crit
 
-IDE を立ち上げずに、**Rex のペイン上で GitHub PR ライクな UI を使って diff を確認し、インラインコメントを付けて AI エージェントへ直接送信できる** TUI コードレビュー拡張です（`crit` の Rex ネイティブ版）。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933.svg)](https://nodejs.org/)
+[![Rex](https://img.shields.io/badge/Rex-1.0.1%2B-6366f1.svg)](https://www.superlogical.com/rex)
+
+IDE を立ち上げずに、**Rex のペイン上で GitHub PR ライクな UI を使って diff を確認し、インラインコメントを付けて AI エージェントへ直接送信できる** TUI コードレビュー拡張です（[crit](https://crit.md) の Rex ネイティブ版）。
+
+![rex-crit demo](assets/demo.gif)
+
+## スクリーンショット
+
+<table>
+  <tr>
+    <td><strong>GitHub Dark · Split ビュー & インラインコメントスレッド</strong></td>
+    <td><strong>GitHub Light · Unified ビュー</strong></td>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshot-split.png" alt="rex-crit Split Dark view with inline comment thread" /></td>
+    <td><img src="assets/screenshot-light.png" alt="rex-crit Unified Light view" /></td>
+  </tr>
+</table>
+
+## 主な特徴
 
 - **ランタイム依存ゼロ**（Node.js 24+ / TypeScript のみ、高速起動）
-- **24-bit TrueColor + Unicode Box-Drawing** による GitHub Dark / Light テーマ
-- **Split (Side-by-Side) / Unified 切替**、**ワードレベル diff 強調**、**軽量シンタックスハイライト**
-- **インラインコメント / 範囲選択コメント / ファイルコメント / 返信 / Resolved 管理**
-- **Rex エージェント連携**：`S` / `Ctrl+s` で未解決コメントを構造化 Markdown として対象 Rex ペインへ `rex api call block.event` で直接貼り付け（未指定時は `pbcopy` でクリップボードへコピー）
+- **24-bit TrueColor + Unicode Box-Drawing** による GitHub Dark / Light テーマ（`t` で切替）
+- **Split (Side-by-Side) / Unified 切替**（`s`）、**ワードレベル diff 強調**、**軽量シンタックスハイライト**
+- **インラインコメント / 範囲選択コメント / ファイルコメント / 返信 / Resolved & Viewed 進捗管理**
+- **Rex エージェント連携**：`S` / `Ctrl+s` で未解決コメントを構造化 Markdown として対象 Rex ペインへ `rex api call block.event` で直接貼り付け（未指定時はクリップボードへコピー）
 - **ライブ自動リフレッシュ**：隣ペインの AI エージェントがファイルを書き換えると自動で diff を更新
 - **日本語全角幅対応**：コメント・コード内の日本語（CJK）や絵文字の表示幅を正確に計算
 
@@ -14,13 +35,16 @@ IDE を立ち上げずに、**Rex のペイン上で GitHub PR ライクな UI �
 
 ## セットアップ
 
-### 1. ビルド
+### 1. インストール & ビルド
 
 ```sh
 git clone https://github.com/koheitakahashi/rex-crit.git
 cd rex-crit
 npm install
 npm run build
+
+# 任意: どこからでも `rex-crit` コマンドを実行できるようにリンク
+npm link
 ```
 
 ### 2. Rex (`~/.config/rex/init.lua`) への組み込み
@@ -31,13 +55,12 @@ npm run build
 ./bin/rex-crit setup
 ```
 
-`~/.config/rex/init.lua` に以下を追記します（`bin` は環境に合わせて調整してください）。
+`~/.config/rex/init.lua` に以下を追記し、`rex config reload` で反映します。
 
 ```lua
-package.path = os.getenv("HOME") .. "/.config/rex/lua/?.lua;" .. package.path
-
 require("rex_crit").setup({
-  bin = os.getenv("HOME") .. "/ghq/github.com/koheitakahashi/rex-crit/bin/rex-crit",
+  -- `npm link` した場合は "rex-crit"、そうでない場合はフルパスを指定
+  bin = "/path/to/rex-crit/bin/rex-crit",
   key = "ctrl+alt+cmd+c",             -- 分割ペインでトグル開閉
   float_key = "ctrl+alt+cmd+shift+c", -- フローティングレイヤーでトグル開閉
   mode = "split",                     -- "split" | "float"
@@ -45,6 +68,11 @@ require("rex_crit").setup({
   view = "auto",                      -- "auto" | "split" | "unified"
   theme = "dark",                     -- "dark" | "light"
 })
+```
+
+```sh
+rex config check
+rex config reload
 ```
 
 登録される Rex アクション（Rex 1.0.1 ではユーザー定義アクションにドット `.` が使えないためアンダースコア区切り）：
