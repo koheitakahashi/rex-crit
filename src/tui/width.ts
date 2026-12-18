@@ -1,6 +1,15 @@
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
+function isPrintableAscii(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
 export function stripAnsi(str: string): string {
+  if (!str.includes("\x1b")) return str;
   return str.replace(ANSI_RE, "");
 }
 
@@ -8,14 +17,23 @@ export function expandTabs(text: string, tabWidth = 4): string {
   if (!text.includes("\t")) return text;
   let out = "";
   let col = 0;
-  for (const ch of text) {
-    if (ch === "\t") {
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    if (code === 9) {
       const spaces = tabWidth - (col % tabWidth);
       out += " ".repeat(spaces);
       col += spaces;
+      i++;
+    } else if (code >= 0x20 && code <= 0x7e) {
+      out += text[i]!;
+      col++;
+      i++;
     } else {
-      out += ch;
-      col += charDisplayWidth(ch.codePointAt(0) ?? 0);
+      const cp = text.codePointAt(i)!;
+      const len = cp > 0xffff ? 2 : 1;
+      out += text.slice(i, i + len);
+      col += charDisplayWidth(cp);
+      i += len;
     }
   }
   return out;
@@ -75,19 +93,32 @@ export function charDisplayWidth(cp: number): number {
 }
 
 export function displayWidth(str: string): number {
+  if (str.length === 0) return 0;
+  if (isPrintableAscii(str)) return str.length;
   const plain = stripAnsi(str);
   let width = 0;
-  for (const ch of plain) {
-    const cp = ch.codePointAt(0);
-    if (cp !== undefined) {
-      width += charDisplayWidth(cp);
+  for (let i = 0; i < plain.length; ) {
+    const code = plain.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      width++;
+      i++;
+      continue;
     }
+    const cp = plain.codePointAt(i)!;
+    width += charDisplayWidth(cp);
+    i += cp > 0xffff ? 2 : 1;
   }
   return width;
 }
 
 export function truncateToWidth(str: string, maxWidth: number, ellipsis = "…"): string {
   if (maxWidth <= 0) return "";
+  if (isPrintableAscii(str)) {
+    if (str.length <= maxWidth) return str;
+    const ellipsisW = ellipsis ? displayWidth(ellipsis) : 0;
+    const limit = Math.max(0, maxWidth - ellipsisW);
+    return maxWidth >= ellipsisW ? str.slice(0, limit) + ellipsis : str.slice(0, limit);
+  }
   if (displayWidth(str) <= maxWidth) return str;
   const ellipsisW = ellipsis ? displayWidth(ellipsis) : 0;
   const limit = Math.max(0, maxWidth - ellipsisW);

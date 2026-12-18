@@ -168,9 +168,13 @@ async function listUntrackedFiles(repoRoot: string, paths?: string[]): Promise<D
 
   const relPaths = res.stdout.split("\0").filter(Boolean);
   const files: DiffFile[] = [];
-  for (const relPath of relPaths) {
-    const df = await buildUntrackedFileDiff(repoRoot, relPath);
-    if (df) files.push(df);
+  const CONCURRENCY = 16;
+  for (let i = 0; i < relPaths.length; i += CONCURRENCY) {
+    const batch = relPaths.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(batch.map((relPath) => buildUntrackedFileDiff(repoRoot, relPath)));
+    for (const df of results) {
+      if (df) files.push(df);
+    }
   }
   return files;
 }
@@ -194,19 +198,25 @@ async function loadPullRequestDiff(
   prRef: string,
   paths?: string[],
 ): Promise<{ pr: PullRequestMeta; files: DiffFile[] }> {
-  const viewRes = await execCommand(
-    "gh",
-    [
-      "pr",
-      "view",
-      prRef,
-      "--json",
-      "number,title,body,url,state,author,baseRefName,headRefName,labels,additions,deletions",
-    ],
-    { cwd },
-  );
+  const [viewRes, diffRes] = await Promise.all([
+    execCommand(
+      "gh",
+      [
+        "pr",
+        "view",
+        prRef,
+        "--json",
+        "number,title,body,url,state,author,baseRefName,headRefName,labels,additions,deletions",
+      ],
+      { cwd },
+    ),
+    execCommand("gh", ["pr", "diff", prRef], { cwd }),
+  ]);
   if (viewRes.exitCode !== 0) {
     throw new Error(`gh pr view failed: ${viewRes.stderr.trim() || viewRes.stdout.trim()}`);
+  }
+  if (diffRes.exitCode !== 0) {
+    throw new Error(`gh pr diff failed: ${diffRes.stderr.trim() || diffRes.stdout.trim()}`);
   }
 
   const raw = JSON.parse(viewRes.stdout) as {
@@ -236,11 +246,6 @@ async function loadPullRequestDiff(
     additions: raw.additions,
     deletions: raw.deletions,
   };
-
-  const diffRes = await execCommand("gh", ["pr", "diff", prRef], { cwd });
-  if (diffRes.exitCode !== 0) {
-    throw new Error(`gh pr diff failed: ${diffRes.stderr.trim() || diffRes.stdout.trim()}`);
-  }
 
   const files = filterFilesByPaths(parseUnifiedDiff(diffRes.stdout), paths);
   return { pr, files };
@@ -283,8 +288,10 @@ export async function loadDiffDataset(options: DiffLoadOptions): Promise<DiffDat
 
   const repoRoot = await getRepoRoot(resolvedCwd);
   const repoName = path.basename(repoRoot);
-  const branch = await getCurrentBranch(repoRoot);
-  const headExists = await hasHeadCommit(repoRoot);
+  const [branch, headExists] = await Promise.all([
+    getCurrentBranch(repoRoot),
+    hasHeadCommit(repoRoot),
+  ]);
 
   // Convert user path specs relative to repoRoot when cwd is a subdirectory
   const relPaths =
@@ -305,15 +312,16 @@ export async function loadDiffDataset(options: DiffLoadOptions): Promise<DiffDat
 
   if (options.mode === "working") {
     const targetRef = headExists ? "HEAD" : EMPTY_TREE_SHA;
-    const diffRes = await runGit(repoRoot, [...baseFlags, targetRef, ...pathSuffix]);
+    const [diffRes, allUntracked] = await Promise.all([
+      runGit(repoRoot, [...baseFlags, targetRef, ...pathSuffix]),
+      listUntrackedFiles(repoRoot, relPaths),
+    ]);
     if (diffRes.exitCode !== 0 && diffRes.stderr.trim()) {
       throw new Error(`git diff failed: ${diffRes.stderr.trim()}`);
     }
     const tracked = parseUnifiedDiff(diffRes.stdout);
     const trackedPaths = new Set(tracked.map((f) => f.path));
-    const untracked = (await listUntrackedFiles(repoRoot, relPaths)).filter(
-      (u) => !trackedPaths.has(u.path),
-    );
+    const untracked = allUntracked.filter((u) => !trackedPaths.has(u.path));
     files = [...tracked, ...untracked];
   } else if (options.mode === "staged") {
     const diffRes = await runGit(repoRoot, [...baseFlags, "--cached", ...pathSuffix]);
@@ -322,15 +330,16 @@ export async function loadDiffDataset(options: DiffLoadOptions): Promise<DiffDat
     }
     files = parseUnifiedDiff(diffRes.stdout);
   } else if (options.mode === "unstaged") {
-    const diffRes = await runGit(repoRoot, [...baseFlags, ...pathSuffix]);
+    const [diffRes, allUntracked] = await Promise.all([
+      runGit(repoRoot, [...baseFlags, ...pathSuffix]),
+      listUntrackedFiles(repoRoot, relPaths),
+    ]);
     if (diffRes.exitCode !== 0 && diffRes.stderr.trim()) {
       throw new Error(`git diff failed: ${diffRes.stderr.trim()}`);
     }
     const tracked = parseUnifiedDiff(diffRes.stdout);
     const trackedPaths = new Set(tracked.map((f) => f.path));
-    const untracked = (await listUntrackedFiles(repoRoot, relPaths)).filter(
-      (u) => !trackedPaths.has(u.path),
-    );
+    const untracked = allUntracked.filter((u) => !trackedPaths.has(u.path));
     files = [...tracked, ...untracked];
   } else if (options.mode === "branch") {
     baseBranch = options.baseBranch || (await detectBaseBranch(repoRoot));

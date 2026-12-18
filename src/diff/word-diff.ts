@@ -1,15 +1,58 @@
 import type { WordDiffSpan } from "../types.js";
 
+const WORD_TOKEN_RE = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+
+function isAsciiWord(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function isAsciiWs(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13;
+}
+
 /**
  * Split a line into tokens (words/identifiers, whitespace runs, punctuation/symbols)
  * so word-level diffs align cleanly on GitHub-like token boundaries.
  */
 export function tokenizeForWordDiff(text: string): string[] {
-  if (text.length === 0) return [];
+  const len = text.length;
+  if (len === 0) return [];
+
+  // Fast ASCII path (avoids Unicode regex overhead on typical code lines)
+  let asciiOnly = true;
+  for (let i = 0; i < len; i++) {
+    if (text.charCodeAt(i) > 0x7f) {
+      asciiOnly = false;
+      break;
+    }
+  }
+  if (asciiOnly) {
+    const tokens: string[] = [];
+    let i = 0;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (isAsciiWord(c)) {
+        let j = i + 1;
+        while (j < len && isAsciiWord(text.charCodeAt(j))) j++;
+        tokens.push(text.slice(i, j));
+        i = j;
+      } else if (isAsciiWs(c)) {
+        let j = i + 1;
+        while (j < len && isAsciiWs(text.charCodeAt(j))) j++;
+        tokens.push(text.slice(i, j));
+        i = j;
+      } else {
+        tokens.push(text[i]!);
+        i++;
+      }
+    }
+    return tokens;
+  }
+
   const tokens: string[] = [];
-  const regex = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+  WORD_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
+  while ((match = WORD_TOKEN_RE.exec(text)) !== null) {
     tokens.push(match[0]);
   }
   return tokens;

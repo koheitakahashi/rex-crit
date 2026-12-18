@@ -1,4 +1,6 @@
 const rgbCache = new Map<string, [number, number, number]>();
+const fgCache = new Map<string, string>();
+const bgCache = new Map<string, string>();
 
 export function hexToRgb(hex: string): [number, number, number] {
   const cached = rgbCache.get(hex);
@@ -12,18 +14,27 @@ export function hexToRgb(hex: string): [number, number, number] {
 
 export const RESET = "\x1b[0m";
 export const BOLD = "\x1b[1m";
+export const NO_BOLD = "\x1b[22m";
 export const DIM = "\x1b[2m";
 export const ITALIC = "\x1b[3m";
 export const UNDERLINE = "\x1b[4m";
 
 export function fg(hex: string): string {
+  const cached = fgCache.get(hex);
+  if (cached !== undefined) return cached;
   const [r, g, b] = hexToRgb(hex);
-  return `\x1b[38;2;${r};${g};${b}m`;
+  const seq = `\x1b[38;2;${r};${g};${b}m`;
+  fgCache.set(hex, seq);
+  return seq;
 }
 
 export function bg(hex: string): string {
+  const cached = bgCache.get(hex);
+  if (cached !== undefined) return cached;
   const [r, g, b] = hexToRgb(hex);
-  return `\x1b[48;2;${r};${g};${b}m`;
+  const seq = `\x1b[48;2;${r};${g};${b}m`;
+  bgCache.set(hex, seq);
+  return seq;
 }
 
 export function style(text: string, opts: { fg?: string; bg?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean }): string {

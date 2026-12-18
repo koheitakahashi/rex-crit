@@ -91,6 +91,11 @@ export class RexCritApp {
   private isRefreshing = false;
   private running = false;
   private resolveExit: (() => void) | null = null;
+  private prevLines: string[] = [];
+  private prevWidth = 0;
+  private prevHeight = 0;
+  private inEventBatch = false;
+  private drawPending = false;
 
   constructor(dataset: DiffDataset, review: ReviewState, options: TuiAppOptions) {
     this.loadOptions = { ...options.loadOptions };
@@ -140,16 +145,31 @@ export class RexCritApp {
 
     const onData = (chunk: string) => {
       const events = parseInputChunk(chunk);
-      for (const ev of events) {
-        void this.handleEvent(ev);
-      }
+      if (events.length === 0) return;
+      void (async () => {
+        this.inEventBatch = true;
+        this.drawPending = false;
+        try {
+          for (const ev of events) {
+            if (!this.running) break;
+            await this.handleEvent(ev);
+          }
+        } finally {
+          this.inEventBatch = false;
+          if (this.drawPending && this.running) {
+            this.drawPending = false;
+            this.flushDraw();
+          }
+        }
+      })();
     };
 
     const onResize = () => {
       this.state.width = process.stdout.columns || 120;
       this.state.height = process.stdout.rows || 36;
+      this.prevLines = [];
       this.clampPositions();
-      this.draw();
+      this.flushDraw();
     };
 
     const onSignal = () => {
@@ -207,14 +227,40 @@ export class RexCritApp {
   }
 
   private draw(): void {
+    if (this.inEventBatch) {
+      this.drawPending = true;
+      return;
+    }
+    this.flushDraw();
+  }
+
+  private flushDraw(): void {
     const { lines, metrics } = renderFrame(this.state);
     this.metrics = metrics;
+
+    const fullRedraw =
+      this.prevLines.length !== lines.length ||
+      this.prevWidth !== this.state.width ||
+      this.prevHeight !== this.state.height;
+
     let buf = SYNC_START;
+    let changed = 0;
     for (let i = 0; i < lines.length; i++) {
-      buf += moveTo(i + 1, 1) + lines[i]!;
+      const line = lines[i]!;
+      if (fullRedraw || this.prevLines[i] !== line) {
+        buf += moveTo(i + 1, 1) + line;
+        changed++;
+      }
     }
     buf += SYNC_END;
-    process.stdout.write(buf);
+
+    this.prevLines = lines;
+    this.prevWidth = this.state.width;
+    this.prevHeight = this.state.height;
+
+    if (changed > 0) {
+      process.stdout.write(buf);
+    }
   }
 
   private clampPositions(): void {

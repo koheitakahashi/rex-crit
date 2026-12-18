@@ -164,7 +164,20 @@ const SPECS: Record<Exclude<Language, "plain" | "json" | "yaml" | "markdown" | "
   },
 };
 
+const languageCache = new Map<string, Language>();
+const highlightCache = new Map<string, SyntaxToken[]>();
+const HIGHLIGHT_CACHE_MAX = 4096;
+
 export function detectLanguage(filePath: string): Language {
+  const cached = languageCache.get(filePath);
+  if (cached !== undefined) return cached;
+  const lang = detectLanguageUncached(filePath);
+  if (languageCache.size >= 1024) languageCache.clear();
+  languageCache.set(filePath, lang);
+  return lang;
+}
+
+function detectLanguageUncached(filePath: string): Language {
   const base = path.basename(filePath).toLowerCase();
   if (base === "dockerfile" || base === "makefile" || base.endsWith(".sh") || base.endsWith(".zsh") || base.endsWith(".bash")) {
     return "shell";
@@ -414,52 +427,126 @@ function highlightCss(line: string): SyntaxToken[] {
   return [{ text: line, kind: trimmed.endsWith("{") ? "keyword" : "plain" }];
 }
 
+const RE_RUBY_SYM = /:[A-Za-z_][A-Za-z0-9_]*[?!]?/y;
+const RE_DECORATOR = /@[A-Za-z_][A-Za-z0-9_.]*/y;
+const RE_NUMBER = /(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/y;
+const RE_IDENT = /[A-Za-z_$][A-Za-z0-9_$]*[?!]?/y;
+const RE_SHELL_VAR = /\$(?:\{[A-Za-z0-9_]+\}|[A-Za-z0-9_@*#?$!]+)/y;
+const RE_PASCAL = /^[A-Z][A-Za-z0-9_]*$/;
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isIdentStart(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+}
+
+function isIdentPart(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function isWordChar(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95;
+}
+
+function isPascalCase(word: string): boolean {
+  const len = word.length;
+  if (len <= 1) return false;
+  const first = word.charCodeAt(0);
+  if (first < 65 || first > 90) return false;
+  for (let i = 1; i < len; i++) {
+    const c = word.charCodeAt(i);
+    if (!isWordChar(c)) return false;
+  }
+  return true;
+}
+
 function highlightCodeLine(line: string, spec: LanguageSpec, lang: Language): SyntaxToken[] {
   const tokens: SyntaxToken[] = [];
+  const len = line.length;
+  const hasDouble = spec.strings.includes('"');
+  const hasSingle = spec.strings.includes("'");
+  const hasBacktick = Boolean(spec.allowBacktick);
+  const lineComment = spec.lineComment;
+  const lc0 = lineComment ? lineComment.charCodeAt(0) : -1;
+  const blockComment = spec.blockComment;
+  const bc0 = blockComment ? blockComment[0].charCodeAt(0) : -1;
   let i = 0;
 
-  while (i < line.length) {
+  while (i < len) {
+    const code = line.charCodeAt(i);
+
+    // Fast skip for whitespace runs
+    if (code === 32 || code === 9) {
+      let j = i + 1;
+      while (j < len && (line.charCodeAt(j) === 32 || line.charCodeAt(j) === 9)) j++;
+      pushToken(tokens, line.slice(i, j), "plain");
+      i = j;
+      continue;
+    }
+
     // Line comments
-    if (spec.lineComment && line.startsWith(spec.lineComment, i)) {
+    if (code === lc0 && lineComment && line.startsWith(lineComment, i)) {
       pushToken(tokens, line.slice(i), "comment");
       break;
     }
 
     // Block comments (single-line portion)
-    if (spec.blockComment && line.startsWith(spec.blockComment[0], i)) {
-      const end = line.indexOf(spec.blockComment[1], i + spec.blockComment[0].length);
+    if (code === bc0 && blockComment && line.startsWith(blockComment[0], i)) {
+      const end = line.indexOf(blockComment[1], i + blockComment[0].length);
       if (end === -1) {
         pushToken(tokens, line.slice(i), "comment");
         break;
       }
-      const slice = line.slice(i, end + spec.blockComment[1].length);
+      const slice = line.slice(i, end + blockComment[1].length);
       pushToken(tokens, slice, "comment");
       i += slice.length;
       continue;
     }
 
-    const ch = line[i]!;
-
-    // Ruby symbols (:foo)
-    if (lang === "ruby" && ch === ":" && /[A-Za-z_]/.test(line[i + 1] ?? "")) {
-      const m = line.slice(i).match(/^:[A-Za-z_][A-Za-z0-9_]*[?!]?/);
-      if (m) {
-        pushToken(tokens, m[0], "property");
-        i += m[0].length;
-        continue;
+    // Identifiers / keywords / types (most common token in code)
+    if (isIdentStart(code)) {
+      if (lang === "shell" && code === 36) {
+        RE_SHELL_VAR.lastIndex = i;
+        const m = RE_SHELL_VAR.exec(line);
+        if (m) {
+          pushToken(tokens, m[0], "property");
+          i += m[0].length;
+          continue;
+        }
       }
+      let j = i + 1;
+      while (j < len && isIdentPart(line.charCodeAt(j))) j++;
+      if (j < len && (line.charCodeAt(j) === 63 || line.charCodeAt(j) === 33)) j++;
+      const word = line.slice(i, j);
+      if (spec.keywords.has(word)) {
+        pushToken(tokens, word, "keyword");
+      } else if (spec.types.has(word) || isPascalCase(word)) {
+        pushToken(tokens, word, "type");
+      } else {
+        pushToken(tokens, word, "plain");
+      }
+      i = j;
+      continue;
     }
 
     // Strings
-    if (spec.strings.includes(ch) || (spec.allowBacktick && ch === "`")) {
-      const quote = ch;
+    if ((code === 34 && hasDouble) || (code === 39 && hasSingle) || (code === 96 && hasBacktick)) {
       let j = i + 1;
-      while (j < line.length) {
-        if (line[j] === "\\" && j + 1 < line.length) {
+      while (j < len) {
+        const c = line.charCodeAt(j);
+        if (c === 92 && j + 1 < len) {
           j += 2;
           continue;
         }
-        if (line[j] === quote) {
+        if (c === code) {
           j++;
           break;
         }
@@ -470,19 +557,10 @@ function highlightCodeLine(line: string, spec: LanguageSpec, lang: Language): Sy
       continue;
     }
 
-    // Decorators / attributes
-    if ((lang === "python" || lang === "typescript") && ch === "@" && /[A-Za-z_]/.test(line[i + 1] ?? "")) {
-      const m = line.slice(i).match(/^@[A-Za-z_][A-Za-z0-9_.]*/);
-      if (m) {
-        pushToken(tokens, m[0], "type");
-        i += m[0].length;
-        continue;
-      }
-    }
-
     // Numbers
-    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]!))) {
-      const m = line.slice(i).match(/^(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/);
+    if (isAsciiDigit(code) && (i === 0 || !isWordChar(line.charCodeAt(i - 1)))) {
+      RE_NUMBER.lastIndex = i;
+      const m = RE_NUMBER.exec(line);
       if (m) {
         pushToken(tokens, m[0], "number");
         i += m[0].length;
@@ -490,24 +568,10 @@ function highlightCodeLine(line: string, spec: LanguageSpec, lang: Language): Sy
       }
     }
 
-    // Identifiers / keywords / types
-    if (/[A-Za-z_$]/.test(ch)) {
-      const m = line.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*[?!]?/)!;
-      const word = m[0];
-      if (spec.keywords.has(word)) {
-        pushToken(tokens, word, "keyword");
-      } else if (spec.types.has(word) || (/^[A-Z][A-Za-z0-9_]*$/.test(word) && word.length > 1)) {
-        pushToken(tokens, word, "type");
-      } else {
-        pushToken(tokens, word, "plain");
-      }
-      i += word.length;
-      continue;
-    }
-
-    // Shell variables $FOO
-    if (lang === "shell" && ch === "$") {
-      const m = line.slice(i).match(/^\$(?:\{[A-Za-z0-9_]+\}|[A-Za-z0-9_@*#?$!]+)/);
+    // Ruby symbols (:foo)
+    if (lang === "ruby" && code === 58) {
+      RE_RUBY_SYM.lastIndex = i;
+      const m = RE_RUBY_SYM.exec(line);
       if (m) {
         pushToken(tokens, m[0], "property");
         i += m[0].length;
@@ -515,7 +579,18 @@ function highlightCodeLine(line: string, spec: LanguageSpec, lang: Language): Sy
       }
     }
 
-    pushToken(tokens, ch, "plain");
+    // Decorators / attributes
+    if ((lang === "python" || lang === "typescript") && code === 64) {
+      RE_DECORATOR.lastIndex = i;
+      const m = RE_DECORATOR.exec(line);
+      if (m) {
+        pushToken(tokens, m[0], "type");
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    pushToken(tokens, line[i]!, "plain");
     i++;
   }
 
@@ -524,20 +599,37 @@ function highlightCodeLine(line: string, spec: LanguageSpec, lang: Language): Sy
 
 export function highlightLine(line: string, lang: Language): SyntaxToken[] {
   if (!line) return [];
+  if (lang === "plain") return [{ text: line, kind: "plain" }];
+
+  const cacheKey = `${lang}\0${line}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let result: SyntaxToken[];
   switch (lang) {
-    case "plain":
-      return [{ text: line, kind: "plain" }];
     case "json":
-      return highlightJson(line);
+      result = highlightJson(line);
+      break;
     case "yaml":
-      return highlightYaml(line);
+      result = highlightYaml(line);
+      break;
     case "markdown":
-      return highlightMarkdown(line);
+      result = highlightMarkdown(line);
+      break;
     case "html":
-      return highlightHtml(line);
+      result = highlightHtml(line);
+      break;
     case "css":
-      return highlightCss(line);
+      result = highlightCss(line);
+      break;
     default:
-      return highlightCodeLine(line, SPECS[lang], lang);
+      result = highlightCodeLine(line, SPECS[lang], lang);
+      break;
   }
+
+  if (highlightCache.size >= HIGHLIGHT_CACHE_MAX) {
+    highlightCache.clear();
+  }
+  highlightCache.set(cacheKey, result);
+  return result;
 }

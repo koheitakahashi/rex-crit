@@ -11,7 +11,7 @@ import type {
   ViewMode,
   WordDiffSpan,
 } from "../types.js";
-import { BOLD, DIM, ITALIC, RESET, bg, fg } from "./ansi.js";
+import { BOLD, DIM, ITALIC, NO_BOLD, RESET, bg, fg } from "./ansi.js";
 import {
   buildDisplayRows,
   buildSidebarItems,
@@ -90,9 +90,52 @@ export interface ComputedMetrics {
   sidebarItems: SidebarItem[];
 }
 
+interface MetricsCacheEntry {
+  width: number;
+  height: number;
+  viewMode: ViewMode;
+  sidebarVisible: boolean;
+  files: DiffDataset["files"];
+  comments: ReviewComment[];
+  commentsLen: number;
+  reviewUpdatedAt: string;
+  viewedKeysCount: number;
+  collapsedKey: string;
+  metrics: ComputedMetrics;
+}
+
+let metricsCache: MetricsCacheEntry | null = null;
+
+function serializeCollapsed(set: Set<string>): string {
+  if (set.size === 0) return "";
+  if (set.size === 1) {
+    for (const v of set) return v;
+  }
+  return Array.from(set).sort().join("\0");
+}
+
 export function computeMetrics(state: RenderState): ComputedMetrics {
   const width = Math.max(40, state.width);
   const height = Math.max(10, state.height);
+  const collapsedKey = serializeCollapsed(state.collapsedFiles);
+  const viewedKeysCount = Object.keys(state.review.viewedFiles).length;
+
+  if (
+    metricsCache &&
+    metricsCache.width === width &&
+    metricsCache.height === height &&
+    metricsCache.viewMode === state.viewMode &&
+    metricsCache.sidebarVisible === state.sidebarVisible &&
+    metricsCache.files === state.dataset.files &&
+    metricsCache.comments === state.review.comments &&
+    metricsCache.commentsLen === state.review.comments.length &&
+    metricsCache.reviewUpdatedAt === state.review.updatedAt &&
+    metricsCache.viewedKeysCount === viewedKeysCount &&
+    metricsCache.collapsedKey === collapsedKey
+  ) {
+    return metricsCache.metrics;
+  }
+
   const showSidebar = state.sidebarVisible && width >= 90;
   const sidebarWidth = showSidebar ? Math.min(34, Math.max(24, Math.floor(width * 0.24))) : 0;
   const diffWidth = showSidebar ? width - sidebarWidth - 1 : width;
@@ -115,7 +158,7 @@ export function computeMetrics(state: RenderState): ComputedMetrics {
     state.review.comments,
   );
 
-  return {
+  const metrics: ComputedMetrics = {
     effectiveViewMode,
     showSidebar,
     sidebarWidth,
@@ -124,103 +167,96 @@ export function computeMetrics(state: RenderState): ComputedMetrics {
     layout,
     sidebarItems,
   };
+
+  metricsCache = {
+    width,
+    height,
+    viewMode: state.viewMode,
+    sidebarVisible: state.sidebarVisible,
+    files: state.dataset.files,
+    comments: state.review.comments,
+    commentsLen: state.review.comments.length,
+    reviewUpdatedAt: state.review.updatedAt,
+    viewedKeysCount,
+    collapsedKey,
+    metrics,
+  };
+
+  return metrics;
 }
 
-interface StyledChar {
-  ch: string;
-  w: number;
-  fgHex: string;
-  bgHex: string;
-  bold?: boolean;
-}
+const lineSliceCache = new WeakMap<DiffLine, Map<string, string>>();
+const LINE_SLICE_VARIANTS_MAX = 8;
 
-function buildCodeCells(
-  rawText: string,
+function renderCodeLine(
+  line: DiffLine,
   lang: Language,
   theme: ThemePalette,
   baseBg: string,
   wordHighlightBg: string | null,
-  wordSpans: WordDiffSpan[] | undefined,
+  startCol: number,
+  maxCols: number,
   searchQuery: string,
-): StyledChar[] {
-  const text = expandTabs(rawText, 4);
-  if (text.length === 0) return [];
+): string {
+  if (maxCols <= 0) return "";
 
-  // Map UTF-16 code unit index -> syntax token kind
-  const tokens = highlightLine(text, lang);
-  const kindAt: SyntaxTokenKind[] = new Array(text.length).fill("plain");
-  let offset = 0;
-  for (const tok of tokens) {
-    for (let k = 0; k < tok.text.length && offset + k < text.length; k++) {
-      kindAt[offset + k] = tok.kind;
+  let perLineMap: Map<string, string> | undefined;
+  let cacheKey = "";
+  if (searchQuery.length === 0) {
+    cacheKey = `${theme.bg}|${baseBg}|${wordHighlightBg ?? ""}|${lang}|${startCol}|${maxCols}`;
+    perLineMap = lineSliceCache.get(line);
+    if (perLineMap) {
+      const hit = perLineMap.get(cacheKey);
+      if (hit !== undefined) return hit;
     }
-    offset += tok.text.length;
   }
 
-  // Map UTF-16 index -> word-diff changed flag (account for expanded tabs if any)
-  const wordChanged: boolean[] = new Array(text.length).fill(false);
-  if (wordHighlightBg && wordSpans && wordSpans.length > 0) {
+  const text = expandTabs(line.content, 4);
+  if (text.length === 0) {
+    const empty = `${bg(baseBg)}${fg(theme.fg)}${" ".repeat(maxCols)}${RESET}`;
+    if (searchQuery.length === 0) {
+      if (!perLineMap) {
+        perLineMap = new Map();
+        lineSliceCache.set(line, perLineMap);
+      }
+      perLineMap.set(cacheKey, empty);
+    }
+    return empty;
+  }
+
+  const tokens = highlightLine(text, lang);
+
+  // Build word-diff intervals [start, end) in UTF-16 indices only when present
+  let wordChanged: Uint8Array | null = null;
+  if (wordHighlightBg && line.wordSpans && line.wordSpans.length > 0) {
+    wordChanged = new Uint8Array(text.length);
     let pos = 0;
-    for (const span of wordSpans) {
+    for (const span of line.wordSpans) {
       const expanded = expandTabs(span.text, 4);
       if (span.changed) {
-        for (let k = 0; k < expanded.length && pos + k < text.length; k++) {
-          wordChanged[pos + k] = true;
-        }
+        const end = Math.min(text.length, pos + expanded.length);
+        wordChanged.fill(1, pos, end);
       }
       pos += expanded.length;
     }
   }
 
-  // Search highlight matches (case-insensitive)
-  const searchHit: boolean[] = new Array(text.length).fill(false);
+  // Build search match mask only when searching
+  let searchHit: Uint8Array | null = null;
   if (searchQuery.length > 0) {
     const lower = text.toLowerCase();
     const q = searchQuery.toLowerCase();
     let idx = lower.indexOf(q);
-    while (idx !== -1) {
-      for (let k = 0; k < q.length && idx + k < text.length; k++) {
-        searchHit[idx + k] = true;
+    if (idx !== -1) {
+      searchHit = new Uint8Array(text.length);
+      const step = Math.max(1, q.length);
+      while (idx !== -1) {
+        searchHit.fill(1, idx, Math.min(text.length, idx + q.length));
+        idx = lower.indexOf(q, idx + step);
       }
-      idx = lower.indexOf(q, idx + Math.max(1, q.length));
     }
   }
 
-  const cells: StyledChar[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const cp = text.codePointAt(i)!;
-    const ch = String.fromCodePoint(cp);
-    const w = charDisplayWidth(cp);
-    const kind = kindAt[i] ?? "plain";
-    let fgHex = theme.syntax[kind] ?? theme.fg;
-    let bgHex = baseBg;
-    let bold = false;
-
-    if (wordChanged[i] && wordHighlightBg) {
-      bgHex = wordHighlightBg;
-    }
-    if (searchHit[i]) {
-      bgHex = theme.searchMatchBg;
-      fgHex = theme.searchMatchFg;
-      bold = true;
-    }
-
-    cells.push({ ch, w, fgHex, bgHex, bold });
-    i += ch.length;
-  }
-
-  return cells;
-}
-
-function renderStyledCodeSlice(
-  cells: StyledChar[],
-  startCol: number,
-  maxCols: number,
-  baseBg: string,
-  defaultFg: string,
-): string {
-  if (maxCols <= 0) return "";
   let col = 0;
   let outCols = 0;
   let out = "";
@@ -228,48 +264,167 @@ function renderStyledCodeSlice(
   let curBg = "";
   let curBold = false;
 
-  const emit = (ch: string, f: string, b: string, isBold: boolean) => {
-    if (f !== curFg || b !== curBg || isBold !== curBold) {
-      out += `${RESET}${isBold ? BOLD : ""}${fg(f)}${bg(b)}`;
-      curFg = f;
-      curBg = b;
+  const setStyle = (f: string, b: string, isBold: boolean) => {
+    if (isBold !== curBold) {
+      out += isBold ? BOLD : NO_BOLD;
       curBold = isBold;
     }
-    out += ch;
+    if (f !== curFg) {
+      out += fg(f);
+      curFg = f;
+    }
+    if (b !== curBg) {
+      out += bg(b);
+      curBg = b;
+    }
   };
 
-  for (const cell of cells) {
-    const nextCol = col + cell.w;
-    if (nextCol <= startCol) {
-      col = nextCol;
-      continue;
-    }
-    if (col < startCol && nextCol > startCol) {
-      const pad = Math.min(nextCol - startCol, maxCols - outCols);
-      emit(" ".repeat(pad), defaultFg, baseBg, false);
-      outCols += pad;
-      col = nextCol;
-      if (outCols >= maxCols) break;
-      continue;
-    }
-    if (outCols + cell.w > maxCols) {
-      const rem = maxCols - outCols;
-      if (rem > 0) {
-        emit(" ".repeat(rem), defaultFg, baseBg, false);
-        outCols += rem;
+  let textOffset = 0;
+  const endCol = startCol + maxCols;
+
+  outer: for (let t = 0; t < tokens.length; t++) {
+    const tok = tokens[t]!;
+    const tokText = tok.text;
+    const tokFg = theme.syntax[tok.kind] ?? theme.fg;
+    const tokLen = tokText.length;
+
+    // Fast path: printable ASCII token (batch contiguous runs of identical bg/search)
+    let ascii = true;
+    for (let k = 0; k < tokLen; k++) {
+      const c = tokText.charCodeAt(k);
+      if (c < 0x20 || c > 0x7e) {
+        ascii = false;
+        break;
       }
-      break;
     }
-    emit(cell.ch, cell.fgHex, cell.bgHex, Boolean(cell.bold));
-    outCols += cell.w;
-    col = nextCol;
-    if (outCols >= maxCols) break;
+    if (ascii) {
+      const nextCol = col + tokLen;
+      if (nextCol <= startCol) {
+        col = nextCol;
+        textOffset += tokLen;
+        continue;
+      }
+      const sliceStart = col < startCol ? startCol - col : 0;
+      const avail = maxCols - outCols;
+      const take = Math.min(tokLen - sliceStart, avail);
+      if (take > 0) {
+        if (!wordChanged && !searchHit) {
+          setStyle(tokFg, baseBg, false);
+          out += sliceStart === 0 && take === tokLen ? tokText : tokText.slice(sliceStart, sliceStart + take);
+        } else {
+          const endK = sliceStart + take;
+          let runStart = sliceStart;
+          while (runStart < endK) {
+            const idx0 = textOffset + runStart;
+            const isSearch0 = searchHit !== null && searchHit[idx0] === 1;
+            const isWord0 = !isSearch0 && wordChanged !== null && wordChanged[idx0] === 1;
+            let runEnd = runStart + 1;
+            while (runEnd < endK) {
+              const idx1 = textOffset + runEnd;
+              const isSearch1 = searchHit !== null && searchHit[idx1] === 1;
+              const isWord1 = !isSearch1 && wordChanged !== null && wordChanged[idx1] === 1;
+              if (isSearch1 !== isSearch0 || isWord1 !== isWord0) break;
+              runEnd++;
+            }
+            const fgHex = isSearch0 ? theme.searchMatchFg : tokFg;
+            const bgHex = isSearch0 ? theme.searchMatchBg : isWord0 && wordHighlightBg ? wordHighlightBg : baseBg;
+            setStyle(fgHex, bgHex, isSearch0);
+            out += runStart === 0 && runEnd === tokLen ? tokText : tokText.slice(runStart, runEnd);
+            runStart = runEnd;
+          }
+        }
+        outCols += take;
+        col += sliceStart + take;
+      }
+      textOffset += tokLen;
+      if (outCols >= maxCols) break outer;
+      continue;
+    }
+
+    for (let k = 0; k < tokLen; ) {
+      const code = tokText.charCodeAt(k);
+      let ch: string;
+      let chLen: number;
+      let w: number;
+      if (code >= 0x20 && code <= 0x7e) {
+        ch = tokText[k]!;
+        chLen = 1;
+        w = 1;
+      } else {
+        const cp = tokText.codePointAt(k)!;
+        chLen = cp > 0xffff ? 2 : 1;
+        ch = chLen === 1 ? tokText[k]! : tokText.slice(k, k + 2);
+        w = charDisplayWidth(cp);
+      }
+
+      const nextCol = col + w;
+      if (nextCol <= startCol) {
+        col = nextCol;
+        k += chLen;
+        continue;
+      }
+      if (col < startCol && nextCol > startCol) {
+        const pad = Math.min(nextCol - startCol, maxCols - outCols);
+        setStyle(theme.fg, baseBg, false);
+        out += " ".repeat(pad);
+        outCols += pad;
+        col = nextCol;
+        k += chLen;
+        if (outCols >= maxCols) break outer;
+        continue;
+      }
+      if (col >= endCol) break outer;
+      if (outCols + w > maxCols) {
+        const rem = maxCols - outCols;
+        if (rem > 0) {
+          setStyle(theme.fg, baseBg, false);
+          out += " ".repeat(rem);
+          outCols += rem;
+        }
+        break outer;
+      }
+
+      const idx = textOffset + k;
+      let fgHex = tokFg;
+      let bgHex = baseBg;
+      let isBold = false;
+      if (wordChanged && wordChanged[idx] === 1 && wordHighlightBg) {
+        bgHex = wordHighlightBg;
+      }
+      if (searchHit && searchHit[idx] === 1) {
+        bgHex = theme.searchMatchBg;
+        fgHex = theme.searchMatchFg;
+        isBold = true;
+      }
+
+      setStyle(fgHex, bgHex, isBold);
+      out += ch;
+      outCols += w;
+      col = nextCol;
+      k += chLen;
+      if (outCols >= maxCols) break outer;
+    }
+
+    textOffset += tokLen;
   }
 
   if (outCols < maxCols) {
-    emit(" ".repeat(maxCols - outCols), defaultFg, baseBg, false);
+    setStyle(theme.fg, baseBg, false);
+    out += " ".repeat(maxCols - outCols);
   }
-  return out + RESET;
+  const result = out + RESET;
+
+  if (searchQuery.length === 0) {
+    if (!perLineMap) {
+      perLineMap = new Map();
+      lineSliceCache.set(line, perLineMap);
+    } else if (perLineMap.size >= LINE_SLICE_VARIANTS_MAX) {
+      perLineMap.clear();
+    }
+    perLineMap.set(cacheKey, result);
+  }
+
+  return result;
 }
 
 function formatProgressBar(done: number, total: number, width = 8): string {
@@ -463,8 +618,7 @@ function renderUnifiedDiffLine(
     return `${gutter}${signPart}${bg(rowBg)}${fg(theme.mutedFg)}${ITALIC}${metaText}${RESET}`;
   }
 
-  const cells = buildCodeCells(line.content, lang, theme, rowBg, wordBg, line.wordSpans, searchQuery);
-  const codePart = renderStyledCodeSlice(cells, horizOffset, codeW, rowBg, theme.fg);
+  const codePart = renderCodeLine(line, lang, theme, rowBg, wordBg, horizOffset, codeW, searchQuery);
   return `${gutter}${signPart}${codePart}`;
 }
 
@@ -522,8 +676,7 @@ function renderSplitHalf(
 
   const gutter = `${bg(gutterBg)}${fg(theme.gutterFg)} ${numStr} ${RESET}`;
   const signPart = `${bg(rowBg)}${fg(signFg)}${BOLD}${sign}${RESET}${bg(rowBg)} ${RESET}`;
-  const cells = buildCodeCells(line.content, lang, theme, rowBg, wordBg, line.wordSpans, searchQuery);
-  const codePart = renderStyledCodeSlice(cells, horizOffset, codeW, rowBg, theme.fg);
+  const codePart = renderCodeLine(line, lang, theme, rowBg, wordBg, horizOffset, codeW, searchQuery);
   return `${gutter}${signPart}${codePart}`;
 }
 
@@ -913,9 +1066,12 @@ function buildCommentListBox(
 /**
  * Pure frame renderer: renders the full TUI frame into exactly `state.height` lines.
  */
-export function renderFrame(state: RenderState): { lines: string[]; metrics: ComputedMetrics } {
+export function renderFrame(
+  state: RenderState,
+  precomputedMetrics?: ComputedMetrics,
+): { lines: string[]; metrics: ComputedMetrics } {
   const theme = getTheme(state.theme);
-  const metrics = computeMetrics(state);
+  const metrics = precomputedMetrics ?? computeMetrics(state);
   const [top1, top2] = renderTopBar(state, theme, metrics);
   const lines: string[] = [top1, top2];
 
